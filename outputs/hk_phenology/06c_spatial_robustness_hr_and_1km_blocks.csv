@@ -1,0 +1,7 @@
+﻿check_type,metric,n_units,median_sen_slope,median_detrend_lag1_r,pct_ess_gt_1,pct_std_mk_pos_p005,pct_std_mk_neg_p005,pct_hr_mk_pos_p005,pct_hr_mk_neg_p005,pct_hr_fdr_pos_q005,pct_hr_fdr_neg_q005
+pixel_60m_hr_sample,Index_max,10000,0.00385,0.0835,8.71,71.26,0.25,70.23,0.24,66.48,0.17
+pixel_60m_hr_sample,SOS_doy,10000,0.13196,0.0213,6.26,6.86,3.09,6.72,2.83,0.07,0.01
+pixel_60m_hr_sample,EOS_doy,10000,-0.10025,0.0534,9.27,7.0,8.63,6.69,7.86,0.12,0.06
+block_960m_1km_hr_fdr,Index_max,993,0.00386,0.1334,6.85,93.35,0.0,92.65,0.0,92.35,0.0
+block_960m_1km_hr_fdr,SOS_doy,993,0.21914,0.0977,9.26,5.24,0.6,5.24,0.5,0.0,0.0
+block_960m_1km_hr_fdr,EOS_doy,993,-0.11458,0.0586,8.06,5.64,7.45,5.34,6.55,0.0,0.0

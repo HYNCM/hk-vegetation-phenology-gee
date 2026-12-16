@@ -362,13 +362,83 @@ def _extract_quantile_pairs_240m(
     return pd.DataFrame(rows)
 
 
+def evaluate_rma_loyo_cv(
+    src_vals: np.ndarray,
+    ref_vals: np.ndarray,
+    years: np.ndarray,
+) -> dict[str, float]:
+    """对跨传感器分位数配对执行按年留一交叉验证（LOYO-CV），评估样本外泛化误差与振幅比稳定性。"""
+    src = np.asarray(src_vals, dtype=np.float64)
+    ref = np.asarray(ref_vals, dtype=np.float64)
+    yrs = np.asarray(years, dtype=np.int64)
+    mask = np.isfinite(src) & np.isfinite(ref) & np.isfinite(yrs)
+    src, ref, yrs = src[mask], ref[mask], yrs[mask]
+
+    unique_yrs = np.unique(yrs)
+    if len(unique_yrs) < 3:
+        return {
+            "cv_n_years": int(len(unique_yrs)),
+            "cv_n_pairs": int(len(ref)),
+            "cv_mbe": np.nan,
+            "cv_median_bias": np.nan,
+            "cv_rmse": np.nan,
+            "cv_pearson_r": np.nan,
+            "cv_sd_ratio": np.nan,
+            "cv_slope_min": np.nan,
+            "cv_slope_max": np.nan,
+            "cv_slope_sd": np.nan,
+        }
+
+    oof_pred = np.full_like(ref, np.nan, dtype=np.float64)
+    fold_slopes: list[float] = []
+    for yr in unique_yrs:
+        tr = yrs != yr
+        te = yrs == yr
+        if np.sum(tr) < 10:
+            continue
+        sl, ic = fit_rma_linear(src[tr], ref[tr])
+        fold_slopes.append(sl)
+        oof_pred[te] = sl * src[te] + ic
+
+    ok = np.isfinite(oof_pred) & np.isfinite(ref)
+    if np.sum(ok) < 5:
+        return {
+            "cv_n_years": int(len(unique_yrs)),
+            "cv_n_pairs": int(np.sum(ok)),
+            "cv_mbe": np.nan,
+            "cv_median_bias": np.nan,
+            "cv_rmse": np.nan,
+            "cv_pearson_r": np.nan,
+            "cv_sd_ratio": np.nan,
+            "cv_slope_min": np.nan,
+            "cv_slope_max": np.nan,
+            "cv_slope_sd": np.nan,
+        }
+
+    diff = oof_pred[ok] - ref[ok]
+    ref_sd = float(np.std(ref[ok], ddof=1))
+    return {
+        "cv_n_years": int(len(unique_yrs)),
+        "cv_n_pairs": int(np.sum(ok)),
+        "cv_mbe": round(float(np.mean(diff)), 5),
+        "cv_median_bias": round(float(np.median(diff)), 5),
+        "cv_rmse": round(float(np.sqrt(np.mean(diff ** 2))), 5),
+        "cv_pearson_r": round(float(np.corrcoef(ref[ok], oof_pred[ok])[0, 1]), 4),
+        "cv_sd_ratio": round(float(np.std(oof_pred[ok], ddof=1) / max(ref_sd, 1e-9)), 4),
+        "cv_slope_min": round(float(min(fold_slopes)), 5),
+        "cv_slope_max": round(float(max(fold_slopes)), 5),
+        "cv_slope_sd": round(float(np.std(fold_slopes, ddof=1)) if len(fold_slopes) > 1 else 0.0, 5),
+    }
+
+
 def _evaluate_calib_stages(
     src_vals: np.ndarray,
     ref_vals: np.ndarray,
     pair_name: str,
     overlap_span: str,
+    years: Optional[np.ndarray] = None,
 ) -> tuple[list[dict], float, float]:
-    """分别计算 Raw、仅零阶平移与一阶 RMA 校准的 MBE、中值偏差、RMSE、r 与标准差比。"""
+    """分别计算 Raw、仅零阶平移、一阶 RMA 拟合及样本外 LOYO-CV 的 MBE、中值偏差、RMSE、r 与标准差比。"""
     src = np.asarray(src_vals, dtype=np.float64)
     ref = np.asarray(ref_vals, dtype=np.float64)
     zero_shift = float(np.median(ref - src))
@@ -406,6 +476,25 @@ def _evaluate_calib_stages(
                 "rma_intercept": round(off_v, 5),
             }
         )
+
+    if years is not None:
+        cv = evaluate_rma_loyo_cv(src, ref, years)
+        if not np.isnan(cv["cv_rmse"]):
+            rows.append(
+                {
+                    "sensor_pair": pair_name,
+                    "overlap_period": overlap_span,
+                    "calibration_stage": "4_样本外LOYO交叉验证 (LOYO-CV RMA)",
+                    "n_quantile_pairs": int(cv["cv_n_pairs"]),
+                    "mbe_vs_ref": cv["cv_mbe"],
+                    "median_bias_vs_ref": cv["cv_median_bias"],
+                    "rmse_vs_ref": cv["cv_rmse"],
+                    "pearson_r": cv["cv_pearson_r"],
+                    "sd_ratio_pred_to_ref": cv["cv_sd_ratio"],
+                    "rma_slope": round(slope, 5),
+                    "rma_intercept": round(intercept, 5),
+                }
+            )
     return rows, slope, intercept
 
 
@@ -445,16 +534,28 @@ def calibrate_cross_sensor_rma_hk(
 
     # 1) 标定 L7 -> OLI
     rows_l7, l7_sc, l7_off = _evaluate_calib_stages(
-        sub_l7["src_evi"].to_numpy(), sub_l7["ref_evi"].to_numpy(), "Landsat 7 ETM+ -> OLI", "2013-2021"
+        sub_l7["src_evi"].to_numpy(),
+        sub_l7["ref_evi"].to_numpy(),
+        "Landsat 7 ETM+ -> OLI",
+        "2013-2021",
+        years=sub_l7["year"].to_numpy() if "year" in sub_l7.columns else None,
     )
     # 2) 将 2000-2011 的 L7 映射至 OLI 基准，标定 L5 -> OLI
     l7_as_oli = l7_sc * sub_l5["ref_evi"].to_numpy(float) + l7_off
     rows_l5, l5_sc, l5_off = _evaluate_calib_stages(
-        sub_l5["src_evi"].to_numpy(), l7_as_oli, "Landsat 5 TM -> OLI (经L7桥接)", "2000-2011"
+        sub_l5["src_evi"].to_numpy(),
+        l7_as_oli,
+        "Landsat 5 TM -> OLI (经L7桥接)",
+        "2000-2011",
+        years=sub_l5["year"].to_numpy() if "year" in sub_l5.columns else None,
     )
     # 3) 标定 S2 (B8A) -> OLI
     rows_s2, s2_sc, s2_off = _evaluate_calib_stages(
-        sub_s2["src_evi"].to_numpy(), sub_s2["ref_evi"].to_numpy(), "Sentinel-2 MSI (B8A) -> OLI", "2019-2025"
+        sub_s2["src_evi"].to_numpy(),
+        sub_s2["ref_evi"].to_numpy(),
+        "Sentinel-2 MSI (B8A) -> OLI",
+        "2019-2025",
+        years=sub_s2["year"].to_numpy() if "year" in sub_s2.columns else None,
     )
 
     summary_df = pd.DataFrame(rows_l7 + rows_l5 + rows_s2)
@@ -1420,6 +1521,8 @@ def run_steep_slope_scsc_experiment(
     steep_north = steep_forest & ((aspect >= 315.0) | (aspect <= 45.0))
 
     rows: list[dict] = []
+    # 先计算 Raw 与 SCS+C 共同有效像元交集，确保两组地形对照严格配对同源
+    common_valid_by_label: dict[str, dict[str, np.ndarray]] = {}
     for label, hm_dict in [("未校正 (Raw OLI)", hm_raw), ("经验分波段 SCS+C 校正", hm_scsc)]:
         yr_list = list(range(start_year, end_year + 1))
         sos_c, eos_c, sd_c, ed_c = [], [], [], []
@@ -1439,30 +1542,37 @@ def run_steep_slope_scsc_experiment(
             win_evis.append(np.nanmedian(w_arr, axis=0))
             sum_evis.append(np.nanmedian(s_arr, axis=0))
 
-        sos_m = np.nanmean(np.stack(sos_c), axis=0)
-        eos_m = np.nanmean(np.stack(eos_c), axis=0)
-        sd_m = np.nanmean(np.stack(sd_c), axis=0)
-        ed_m = np.nanmean(np.stack(ed_c), axis=0)
-        win_m = np.nanmean(np.stack(win_evis), axis=0)
-        sum_m = np.nanmean(np.stack(sum_evis), axis=0)
+        common_valid_by_label[label] = {
+            "sos_m": np.nanmean(np.stack(sos_c), axis=0),
+            "eos_m": np.nanmean(np.stack(eos_c), axis=0),
+            "sd_m": np.nanmean(np.stack(sd_c), axis=0),
+            "ed_m": np.nanmean(np.stack(ed_c), axis=0),
+            "win_m": np.nanmean(np.stack(win_evis), axis=0),
+            "sum_m": np.nanmean(np.stack(sum_evis), axis=0),
+        }
 
+    ok_paired = np.ones_like(steep_forest, dtype=bool)
+    for maps in common_valid_by_label.values():
+        ok_paired &= np.isfinite(maps["sos_m"]) & np.isfinite(maps["eos_m"])
+
+    for label, maps in common_valid_by_label.items():
         for zcode, zlabel, zmask in [
             ("steep_south", "陡坡阳坡林地 (南坡 >=10°)", steep_south),
             ("steep_north", "陡坡阴坡林地 (北坡 >=10°)", steep_north),
         ]:
-            ok = zmask & np.isfinite(sos_m) & np.isfinite(eos_m)
+            ok = zmask & ok_paired
             rows.append(
                 {
                     "correction": label,
                     "zone_code": zcode,
                     "zone_label": zlabel,
                     "n_pixels_60m": int(np.sum(ok)),
-                    "winter_EVI_median": round(float(np.nanmedian(win_m[ok])), 5),
-                    "summer_EVI_median": round(float(np.nanmedian(sum_m[ok])), 5),
-                    "SOS_doy_median": round(float(np.nanmedian(sos_m[ok])), 2),
-                    "EOS_doy_median": round(float(np.nanmedian(eos_m[ok])), 2),
-                    "SOS_deriv_doy_median": round(float(np.nanmedian(sd_m[ok])), 2),
-                    "EOS_deriv_doy_median": round(float(np.nanmedian(ed_m[ok])), 2),
+                    "winter_EVI_median": round(float(np.nanmedian(maps["win_m"][ok])), 5),
+                    "summer_EVI_median": round(float(np.nanmedian(maps["sum_m"][ok])), 5),
+                    "SOS_doy_median": round(float(np.nanmedian(maps["sos_m"][ok])), 2),
+                    "EOS_doy_median": round(float(np.nanmedian(maps["eos_m"][ok])), 2),
+                    "SOS_deriv_doy_median": round(float(np.nanmedian(maps["sd_m"][ok])), 2),
+                    "EOS_deriv_doy_median": round(float(np.nanmedian(maps["ed_m"][ok])), 2),
                     "c_blue_red_nir": f"{c_params['B2']}/{c_params['B4']}/{c_params['B5']}",
                 }
             )

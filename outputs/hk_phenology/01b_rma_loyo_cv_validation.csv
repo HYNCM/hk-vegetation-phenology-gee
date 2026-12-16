@@ -1,0 +1,4 @@
+﻿sensor_pair,overlap_period,cv_n_years,cv_n_pairs,cv_mbe,cv_median_bias,cv_rmse,cv_pearson_r,cv_sd_ratio,cv_slope_min,cv_slope_max,cv_slope_sd
+Landsat 7 ETM+ -> OLI,2013-2021,9,255,-0.00016,-0.00139,0.04,0.9305,1.0026,0.94459,0.968,0.00736
+Landsat 5 TM -> OLI (via L7),2000-2011,12,340,-2e-05,0.0016,0.03528,0.9498,1.0013,0.98999,1.01334,0.00568
+Sentinel-2 MSI (B8A) -> OLI,2019-2025,7,210,-2e-05,-0.0047,0.02699,0.9667,1.0011,0.95985,0.99307,0.01145

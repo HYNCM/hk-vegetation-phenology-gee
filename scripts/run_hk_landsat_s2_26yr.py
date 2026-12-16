@@ -1,4 +1,4 @@
-"""香港 26 年（2000–2025）Landsat + Sentinel-2 跨代融合长时序物候与气候归因主流程脚本（v4.0 评审升级版）。
+"""香港 26 年（2000–2025）Landsat + Sentinel-2 跨代融合长时序物候与气候归因主流程脚本（v4.0 基线 + v5.2 评审修订）。
 
 核心升级（响应顶级遥感专家同行评审意见）：
 1. 校准重构：废除针对 C1/LaSRC 的外部通带转换，构建 C2/Sen2Cor(B8A) 原生分位数 Reduced Major Axis (RMA) 级联线性校准（L7->OLI、L5->L7->OLI、S2_B8A->OLI）；
@@ -25,7 +25,9 @@ import pandas as pd
 from scipy.stats import kendalltau, pearsonr, theilslopes
 
 from gee_ts.attribution import (
+    benjamini_hochberg_fdr,
     detect_extreme_veg_anomalies,
+    hamed_rao_modified_mk,
     plot_extreme_events_resilience,
     run_climate_phenology_attribution,
     run_multivariate_ridge_attribution,
@@ -166,6 +168,7 @@ def _compute_trends_periods(df: pd.DataFrame, track_name: str) -> pd.DataFrame:
     """分全周期（剔除不完整年 / 含全样本敏感性对照）及前后时段计算 Theil-Sen 与 MK 趋势。"""
     periods = [
         ("2000-2025 (全周期_剔除缺测年)", 2000, 2025, True),
+        ("2000-2024 (去2025末端敏感性对照)", 2000, 2024, True),
         ("2000-2011 (前12年L5+L7期)", 2000, 2011, True),
         ("2013-2025 (后13年OLI+S2期)", 2013, 2025, True),
         ("2000-2025 (全样本含2012敏感性对照)", 2000, 2025, False),
@@ -198,8 +201,8 @@ def _compute_trends_periods(df: pd.DataFrame, track_name: str) -> pd.DataFrame:
                 ok = np.isfinite(y)
                 if np.sum(ok) < 4:
                     continue
+                _, tau, p_val, p_hr, ess_f = hamed_rao_modified_mk(x[ok], y[ok])
                 res = theilslopes(y[ok], x[ok])
-                tau, p_val = kendalltau(x[ok], y[ok])
                 sig = "变化不显著"
                 if not np.isnan(p_val):
                     if p_val < 0.05:
@@ -219,6 +222,8 @@ def _compute_trends_periods(df: pd.DataFrame, track_name: str) -> pd.DataFrame:
                         "sen_slope": round(float(res.slope), 5),
                         "kendall_tau": round(float(tau), 4) if not np.isnan(tau) else np.nan,
                         "p_value": round(float(p_val), 5) if not np.isnan(p_val) else np.nan,
+                        "hamed_rao_p_value": round(float(p_hr), 5) if not np.isnan(p_hr) else np.nan,
+                        "ess_factor": round(float(ess_f), 3) if not np.isnan(ess_f) else np.nan,
                         "trend_summary": sig,
                     }
                 )
@@ -259,9 +264,14 @@ def _summarize_spatial_pixel_trends(
         cube = fused_cubes[metric][valid_year_mask]
         mean_2d = np.nanmean(cube, axis=0).astype(np.float32)
         sen_2d, p_2d = compute_pixelwise_sen_mk_cube(valid_yrs, cube, min_valid_years=min(17, len(valid_yrs)))
+        ok_all = lt_bool & np.isfinite(p_2d) & np.isfinite(sen_2d)
+        q_2d = np.full_like(p_2d, np.nan)
+        if np.any(ok_all):
+            q_2d[ok_all] = benjamini_hochberg_fdr(p_2d[ok_all])
         trend_maps[f"{metric}_mean26"] = mean_2d
         trend_maps[f"{metric}_sen26"] = sen_2d
         trend_maps[f"{metric}_mkp26"] = p_2d
+        trend_maps[f"{metric}_fdrq26"] = q_2d
 
         for zkind, zcode, zlabel, zmask in zones:
             ok = zmask & np.isfinite(sen_2d) & np.isfinite(p_2d)
@@ -270,6 +280,7 @@ def _summarize_spatial_pixel_trends(
                 continue
             sv = sen_2d[ok]
             pv = p_2d[ok]
+            qv = q_2d[ok]
             mv = mean_2d[ok]
             summary_rows.append(
                 {
@@ -285,6 +296,8 @@ def _summarize_spatial_pixel_trends(
                     "pct_positive_trend": round(float(np.mean(sv > 0) * 100.0), 2),
                     "pct_sig_pos_p005": round(float(np.mean((sv > 0) & (pv < 0.05)) * 100.0), 2),
                     "pct_sig_neg_p005": round(float(np.mean((sv < 0) & (pv < 0.05)) * 100.0), 2),
+                    "pct_fdr_sig_pos_q005": round(float(np.mean((sv > 0) & (qv < 0.05)) * 100.0), 2),
+                    "pct_fdr_sig_neg_q005": round(float(np.mean((sv < 0) & (qv < 0.05)) * 100.0), 2),
                 }
             )
 
@@ -742,7 +755,7 @@ def main() -> int:
     # 1. 五重长期稳定植被掩膜统计 + Collection 2 原生跨传感器分位数 RMA 级联校准
     print("\n=== [1/7] 2000-2025 五重掩膜统计与 Collection 2 原生分位数 RMA 校准 ===", flush=True)
     out01_csv = args.output_dir / "01_longterm_mask_and_sensor_harmonization.csv"
-    pairs_cache = Path("data/_tmp_sensor_pairs_v4_cache.csv")
+    pairs_cache = Path("data/sensor_rma_quantile_pairs_240m.csv")
 
     v4_01_ready = False
     if out01_csv.exists() and pairs_cache.exists() and not args.force_refresh:
@@ -1039,12 +1052,9 @@ def main() -> int:
         args.output_dir / "fig06_extreme_events_resilience_26yr.png",
     )
 
-    # 自动清理下载产生的临时碎片缓存目录
-    for tmp_p in (tmp_v4_dir, pairs_cache):
-        if tmp_p.is_dir():
-            shutil.rmtree(tmp_p)
-        elif tmp_p.is_file():
-            tmp_p.unlink()
+    # 自动清理下载产生的临时碎片缓存目录（保留持久化分位数配对表）
+    if tmp_v4_dir.is_dir():
+        shutil.rmtree(tmp_v4_dir)
 
     print("\n================ 香港 26 年（2000–2025）v4.0 评审升级核心核查摘要 ================")
     print("1) 三轨 2013-2025 SOS 趋势对比 (验证 S2 观测密度对返青期表观斜率的贡献):")

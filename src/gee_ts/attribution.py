@@ -9,7 +9,7 @@ import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from scipy.stats import pearsonr, spearmanr, t as student_t, theilslopes
+from scipy.stats import kendalltau, norm, pearsonr, spearmanr, t as student_t, theilslopes
 
 from gee_ts.climate import CLIMATE_LABELS_ZH, CLIMATE_VARS, SEASON_LABELS_ZH
 from gee_ts.roi import VEG_LABELS_ZH
@@ -108,6 +108,60 @@ def benjamini_hochberg_fdr(p_values: np.ndarray | list[float]) -> np.ndarray:
     unsorted_q[order] = monotone_q
     q_arr[valid_mask] = unsorted_q
     return q_arr
+
+
+def hamed_rao_modified_mk(
+    x: np.ndarray,
+    y: np.ndarray,
+) -> tuple[float, float, float, float, float]:
+    """执行 Hamed & Rao (1998) 自相关修正 Mann-Kendall 检验与 Theil-Sen 斜率估计。
+
+    Returns:
+        (sen_slope, kendall_tau, p_std, p_hamed_rao, ess_factor)
+    """
+    xa = np.asarray(x, dtype=float)
+    ya = np.asarray(y, dtype=float)
+    mask = np.isfinite(xa) & np.isfinite(ya)
+    xa, ya = xa[mask], ya[mask]
+    n = len(ya)
+    if n < 4:
+        return np.nan, np.nan, np.nan, np.nan, np.nan
+
+    order = np.argsort(xa)
+    xa, ya = xa[order], ya[order]
+
+    ts = theilslopes(ya, xa)
+    tau, p_std = kendalltau(xa, ya)
+
+    s_stat = 0.0
+    for i in range(n - 1):
+        s_stat += float(np.sum(np.sign(ya[i + 1 :] - ya[i])))
+    var_s = n * (n - 1.0) * (2.0 * n + 5.0) / 18.0
+
+    resid = ya - ts.slope * xa
+    ranks = pd.Series(resid).rank().to_numpy(dtype=float)
+    r_mean = float(np.mean(ranks))
+    denom = float(np.sum((ranks - r_mean) ** 2))
+    n_ns = 1.0
+    if denom > 1e-12:
+        thr = 1.96 / np.sqrt(n)
+        for k in range(1, n - 1):
+            rho_k = float(np.sum((ranks[:-k] - r_mean) * (ranks[k:] - r_mean)) / denom)
+            if abs(rho_k) > thr:
+                n_ns += (2.0 / (n * (n - 1.0) * (n - 2.0))) * (n - k) * (n - k - 1.0) * (n - k - 2.0) * rho_k
+
+    if n_ns <= 1.0 + 1e-12:
+        p_hr = float(p_std)
+    else:
+        var_s_mod = var_s * n_ns
+        if s_stat > 0:
+            z_mod = (s_stat - 1.0) / np.sqrt(var_s_mod)
+        elif s_stat < 0:
+            z_mod = (s_stat + 1.0) / np.sqrt(var_s_mod)
+        else:
+            z_mod = 0.0
+        p_hr = float(2.0 * norm.sf(abs(z_mod)))
+    return float(ts.slope), float(tau), float(p_std), p_hr, float(max(n_ns, 1.0))
 
 
 def _pearson_with_df(x: np.ndarray, y: np.ndarray, df_loss: int = 2) -> tuple[float, float]:
@@ -380,17 +434,20 @@ def run_multivariate_ridge_attribution(
     annual_pheno_df: pd.DataFrame,
     seasonal_climate_df: pd.DataFrame,
     target_specs: Optional[list[dict]] = None,
-    alphas: tuple[float, ...] = (0.2, 1.0, 3.0, 10.0),
+    alphas: Optional[tuple[float, ...]] = None,
     n_boot: int = 500,
     random_state: int = 42,
 ) -> pd.DataFrame:
-    """对线性去趋势后的多年物候指标与共线季节气候因子执行 LOOCV 岭回归归因与相对贡献拆解。
+    """对线性去趋势后的多年物候指标与共线季节气候因子执行无泄露 LOOCV 岭回归归因与相对贡献拆解。
 
-    通过留一法交叉验证自动优选正则化强度 alpha*，输出标准化系数 beta、
-    相对贡献率 (|beta_j|/sum|beta|) 与 Bootstrap 95% 置信区间。
+    在留一法交叉验证每一折内仅用训练集执行去趋势与 z 标准化（消除信息泄露），
+    扩展正则化搜索范围至 [0.1, 316.2]，输出标准化系数 beta、相对贡献率与 Bootstrap 95% 置信区间。
     """
     if annual_pheno_df.empty or seasonal_climate_df.empty:
         return pd.DataFrame()
+
+    if alphas is None:
+        alphas = tuple(float(a) for a in np.round(np.logspace(-1, 2.5, 20), 4))
 
     if target_specs is None:
         target_specs = [
@@ -412,10 +469,35 @@ def run_multivariate_ridge_attribution(
     if "Index_max" not in complete_pheno.columns and "EVI_max" in complete_pheno.columns:
         complete_pheno["Index_max"] = complete_pheno["EVI_max"]
 
-    def _fit_ridge(x_mat: np.ndarray, y_vec: np.ndarray, alpha_val: float) -> np.ndarray:
+    def _fit_ridge_centered(x_mat: np.ndarray, y_vec: np.ndarray, alpha_val: float) -> tuple[np.ndarray, float]:
         p = x_mat.shape[1]
-        gram = x_mat.T @ x_mat + float(alpha_val) * np.eye(p)
-        return np.linalg.solve(gram, x_mat.T @ y_vec)
+        xm = np.mean(x_mat, axis=0)
+        ym = float(np.mean(y_vec))
+        xc = x_mat - xm
+        yc = y_vec - ym
+        gram = xc.T @ xc + float(alpha_val) * np.eye(p)
+        beta_v = np.linalg.solve(gram, xc.T @ yc)
+        inter_v = ym - float(xm @ beta_v)
+        return beta_v, inter_v
+
+    def _detrend_z_fold(
+        yrs_tr: np.ndarray,
+        val_tr: np.ndarray,
+        yrs_te: Optional[np.ndarray] = None,
+        val_te: Optional[np.ndarray] = None,
+    ) -> tuple[np.ndarray, tuple[float, float, float, float]] | tuple[np.ndarray, np.ndarray]:
+        sl, ic = np.polyfit(yrs_tr, val_tr, 1)
+        r_tr = val_tr - (sl * yrs_tr + ic)
+        mu = float(np.mean(r_tr))
+        sd = float(np.std(r_tr))
+        if sd < 1e-12:
+            sd = 1.0
+        z_tr = (r_tr - mu) / sd
+        if yrs_te is None or val_te is None:
+            return z_tr, (float(sl), float(ic), mu, sd)
+        r_te = val_te - (sl * yrs_te + ic)
+        z_te = (r_te - mu) / sd
+        return z_tr, z_te
 
     rng = np.random.default_rng(random_state)
     records: list[dict] = []
@@ -436,62 +518,80 @@ def run_multivariate_ridge_attribution(
                 continue
 
             yrs = merged["year"].to_numpy(dtype=float)
-            y_det = detrend_series(yrs, merged[metric].to_numpy(dtype=float))
-            y_std = float(np.std(y_det))
-            if y_std < 1e-12:
-                continue
-            y_z = (y_det - np.mean(y_det)) / y_std
-
-            x_cols = []
-            valid_vars = []
-            for cv in CLIMATE_VARS:
-                if cv not in merged.columns:
-                    continue
-                cv_arr = merged[cv].to_numpy(dtype=float)
-                if np.isnan(cv_arr).any():
-                    continue
-                x_d = detrend_series(yrs, cv_arr)
-                x_s = float(np.std(x_d))
-                if x_s < 1e-12:
-                    continue
-                x_cols.append((x_d - np.mean(x_d)) / x_s)
-                valid_vars.append(cv)
-            if len(x_cols) < 2:
+            y_raw = merged[metric].to_numpy(dtype=float)
+            if np.isnan(y_raw).any() or np.ptp(y_raw) < 1e-12:
                 continue
 
-            x_mat = np.column_stack(x_cols)
-            n_obs = len(y_z)
+            valid_vars = [
+                cv
+                for cv in CLIMATE_VARS
+                if cv in merged.columns
+                and not np.isnan(merged[cv].to_numpy(dtype=float)).any()
+                and np.ptp(merged[cv].to_numpy(dtype=float)) >= 1e-12
+            ]
+            if len(valid_vars) < 2:
+                continue
 
-            # 留一法交叉验证优选岭回归惩罚系数 alpha*
-            best_alpha = alphas[0]
+            x_raw = np.column_stack([merged[cv].to_numpy(dtype=float) for cv in valid_vars])
+            n_obs = len(yrs)
+
+            # 折内去趋势与标准化（无泄露 LOOCV）
+            null_sq_err = np.empty(n_obs, dtype=float)
+            for i in range(n_obs):
+                tr = np.ones(n_obs, dtype=bool)
+                tr[i] = False
+                sl_y0, ic_y0 = np.polyfit(yrs[tr], y_raw[tr], 1)
+                null_sq_err[i] = (y_raw[i] - (sl_y0 * yrs[i] + ic_y0)) ** 2
+            null_mse = float(np.mean(null_sq_err))
+
+            best_alpha = float(alphas[0])
             best_mse = np.inf
             for al in alphas:
-                preds = np.empty(n_obs, dtype=float)
+                sq_errs = np.empty(n_obs, dtype=float)
                 for i in range(n_obs):
                     tr = np.ones(n_obs, dtype=bool)
                     tr[i] = False
-                    b_cv = _fit_ridge(x_mat[tr], y_z[tr], al)
-                    preds[i] = float(x_mat[i] @ b_cv)
-                mse = float(np.mean((y_z - preds) ** 2))
+                    yz_tr, (sl_y, ic_y, mu_y, sd_y) = _detrend_z_fold(yrs[tr], y_raw[tr])  # type: ignore[misc]
+                    xz_tr_cols, xz_te_vals = [], []
+                    for j in range(len(valid_vars)):
+                        xtr, xte = _detrend_z_fold(yrs[tr], x_raw[tr, j], yrs[i : i + 1], x_raw[i : i + 1, j])  # type: ignore[misc]
+                        xz_tr_cols.append(xtr)
+                        xz_te_vals.append(float(xte[0]))
+                    xz_tr = np.column_stack(xz_tr_cols)
+                    xz_te = np.asarray(xz_te_vals, dtype=float)
+                    b_cv, inter_cv = _fit_ridge_centered(xz_tr, yz_tr, float(al))
+                    yhat_z = inter_cv + float(xz_te @ b_cv)
+                    yhat_raw = (sl_y * yrs[i] + ic_y) + mu_y + sd_y * yhat_z
+                    sq_errs[i] = (y_raw[i] - yhat_raw) ** 2
+                mse = float(np.mean(sq_errs))
                 if mse < best_mse:
                     best_mse = mse
-                    best_alpha = al
+                    best_alpha = float(al)
 
-            beta = _fit_ridge(x_mat, y_z, best_alpha)
-            y_hat = x_mat @ beta
-            ss_res = float(np.sum((y_z - y_hat) ** 2))
-            ss_tot = float(np.sum((y_z - np.mean(y_z)) ** 2))
+            # 全样本标准化系数拟合
+            yz_full, _ = _detrend_z_fold(yrs, y_raw)  # type: ignore[misc]
+            xz_full = np.column_stack([_detrend_z_fold(yrs, x_raw[:, j])[0] for j in range(len(valid_vars))])  # type: ignore[index]
+            beta, inter_full = _fit_ridge_centered(xz_full, yz_full, best_alpha)
+            y_hat = inter_full + xz_full @ beta
+            ss_res = float(np.sum((yz_full - y_hat) ** 2))
+            ss_tot = float(np.sum((yz_full - np.mean(yz_full)) ** 2))
             r2_full = 1.0 - ss_res / max(ss_tot, 1e-12)
-            r2_cv = 1.0 - best_mse / max(float(np.var(y_z)), 1e-12)
+            r2_cv = 1.0 - best_mse / max(null_mse, 1e-12)
 
             abs_sum = float(np.sum(np.abs(beta)))
             rel_pct = (np.abs(beta) / abs_sum * 100.0) if abs_sum > 1e-12 else np.zeros_like(beta)
 
-            # 500 次有放回 Bootstrap 估算标准化系数的 95% 置信区间
+            # 500 次有放回 Bootstrap（重采样后在样本内重新执行线性去趋势与 z 标准化）
             boot_betas = np.empty((n_boot, len(valid_vars)), dtype=float)
             for b_i in range(n_boot):
                 idx = rng.integers(0, n_obs, size=n_obs)
-                boot_betas[b_i] = _fit_ridge(x_mat[idx], y_z[idx], best_alpha)
+                yr_b = yrs[idx]
+                if np.ptp(yr_b) < 1e-6:
+                    idx = np.arange(n_obs)
+                    yr_b = yrs
+                yb, _ = _detrend_z_fold(yr_b, y_raw[idx])  # type: ignore[misc]
+                xb = np.column_stack([_detrend_z_fold(yr_b, x_raw[idx, j])[0] for j in range(len(valid_vars))])  # type: ignore[index]
+                boot_betas[b_i], _ = _fit_ridge_centered(xb, yb, best_alpha)
 
             ci_low = np.percentile(boot_betas, 2.5, axis=0)
             ci_high = np.percentile(boot_betas, 97.5, axis=0)
@@ -528,45 +628,84 @@ def detect_extreme_veg_anomalies(
     veg_type: str = "all_veg",
     z_threshold: float = -1.5,
     event_specs: Optional[list[dict]] = None,
+    min_valid_pixels: Optional[int] = None,
+    min_coverage_frac: float = 0.20,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """计算逐槽线性去趋势无漂移标准化植被异常 (Z-EVI)，并评估历史极端天气冲击与恢复力。"""
+    """计算逐槽线性去趋势无漂移标准化植被异常 (Z-EVI)，并评估历史极端天气冲击与恢复力。
+
+    仅采用有效像元覆盖率 >= min_coverage_frac (默认 20%) 的高质量合成拟合逐槽 Theil-Sen 基线与
+    detrend_std，避免极稀疏残云合成污染标准差；同时按精确日历半月槽位与 period_end > event_date
+    对齐极端事件窗口。
+    """
     val_col = "evi" if "evi" in raw_evi_df.columns else "EVI"
     sub = raw_evi_df.loc[raw_evi_df["veg_type"] == veg_type].copy()
     sub["date"] = pd.to_datetime(sub["date"]).dt.normalize()
-    if "period_start" in sub.columns and "period_end" in sub.columns:
-        win_days = (pd.to_datetime(sub["period_end"]) - pd.to_datetime(sub["period_start"])).dt.days
+    has_period = ("period_start" in sub.columns) and ("period_end" in sub.columns)
+    if has_period:
+        sub["period_start"] = pd.to_datetime(sub["period_start"]).dt.normalize()
+        sub["period_end"] = pd.to_datetime(sub["period_end"]).dt.normalize()
+        win_days = (sub["period_end"] - sub["period_start"]).dt.days
         sub = sub.loc[win_days >= 8].copy()
     sub = sub.dropna(subset=["date", val_col]).sort_values("date").reset_index(drop=True)
-    sub["year"] = sub["date"].dt.year.astype(int)
-    sub["month"] = sub["date"].dt.month.astype(int)
+
+    if has_period:
+        sub["year"] = sub["period_start"].dt.year.astype(int)
+        sub["month"] = sub["period_start"].dt.month.astype(int)
+        sub["period_bin"] = (
+            (sub["period_start"].dt.month - 1) * 2 + (sub["period_start"].dt.day >= 16).astype(int)
+        ).astype(int)
+    else:
+        sub["year"] = sub["date"].dt.year.astype(int)
+        sub["month"] = sub["date"].dt.month.astype(int)
+        sub["period_bin"] = ((sub["date"].dt.day_of_year - 1) // 15).clip(0, 23).astype(int)
+
     sub["doy"] = sub["date"].dt.day_of_year.astype(int)
     sub["evi"] = sub[val_col].astype(float)
-    sub["period_bin"] = ((sub["doy"] - 1) // 15).clip(0, 23)
 
-    # 1. 按同季节槽位执行 Theil-Sen 线性去趋势，彻底剥离 26 年长期变绿漂移对近期事件的掩盖
+    if "valid_pixels" in sub.columns and not sub["valid_pixels"].dropna().empty:
+        max_px = float(sub["valid_pixels"].max())
+        min_px = int(min_valid_pixels) if min_valid_pixels is not None else int(round(max_px * float(min_coverage_frac)))
+        sub["is_high_coverage"] = sub["valid_pixels"].astype(float) >= float(min_px)
+    else:
+        max_px = np.nan
+        min_px = 0
+        sub["is_high_coverage"] = True
+
+    # 1. 按同季节槽位（仅用高覆盖合成）执行 Theil-Sen 线性去趋势
     sub["clim_evi_mean"] = np.nan
     sub["evi_expected"] = np.nan
     sub["detrend_std"] = np.nan
-    for pbin, idx in sub.groupby("period_bin").groups.items():
+    raw_std_arr = np.full(len(sub), np.nan, dtype=float)
+    for _, idx in sub.groupby("period_bin").groups.items():
         idx_arr = list(idx)
-        y_vals = sub.loc[idx_arr, "evi"].to_numpy(dtype=float)
-        x_yrs = sub.loc[idx_arr, "year"].to_numpy(dtype=float)
-        c_mean = float(np.mean(y_vals))
-        sub.loc[idx_arr, "clim_evi_mean"] = c_mean
-        if len(y_vals) >= 6 and np.ptp(x_yrs) >= 5:
-            ts_res = theilslopes(y_vals, x_yrs)
-            expected = ts_res.intercept + ts_res.slope * x_yrs
+        grp = sub.loc[idx_arr]
+        hi = grp.loc[grp["is_high_coverage"]]
+        fit_src = hi if len(hi) >= 6 else grp
+        x_fit = fit_src["year"].to_numpy(dtype=float)
+        y_fit = fit_src["evi"].to_numpy(dtype=float)
+
+        c_mean = float(np.mean(y_fit))
+        r_std = float(np.std(y_fit, ddof=1)) if len(y_fit) > 1 else np.nan
+        if len(y_fit) >= 6 and np.ptp(x_fit) >= 5:
+            ts_res = theilslopes(y_fit, x_fit)
+            exp_fit = ts_res.intercept + ts_res.slope * x_fit
+            x_all = grp["year"].to_numpy(dtype=float)
+            expected_all = ts_res.intercept + ts_res.slope * x_all
         else:
-            expected = np.full_like(y_vals, c_mean)
-        resid = y_vals - expected
-        d_std = float(np.std(resid, ddof=1)) if len(resid) > 1 else float(np.std(resid))
-        sub.loc[idx_arr, "evi_expected"] = expected
+            exp_fit = np.full_like(y_fit, c_mean)
+            expected_all = np.full(len(grp), c_mean, dtype=float)
+
+        resid_fit = y_fit - exp_fit
+        d_std = float(np.std(resid_fit, ddof=1)) if len(resid_fit) > 1 else float(np.std(resid_fit))
+
+        sub.loc[idx_arr, "clim_evi_mean"] = c_mean
+        sub.loc[idx_arr, "evi_expected"] = expected_all
         sub.loc[idx_arr, "detrend_std"] = d_std if d_std > 1e-6 else np.nan
+        raw_std_arr[idx_arr] = r_std if (not np.isnan(r_std) and r_std > 1e-6) else np.nan
 
     # 未去趋势参考异常（仅作漂移对照保留）
-    raw_std = sub.groupby("period_bin")["evi"].transform("std").replace(0.0, np.nan)
     sub["evi_anom_undetr"] = (sub["evi"] - sub["clim_evi_mean"]).round(5)
-    sub["z_evi_undetr"] = ((sub["evi"] - sub["clim_evi_mean"]) / raw_std).round(4)
+    sub["z_evi_undetr"] = ((sub["evi"] - sub["clim_evi_mean"]) / raw_std_arr).round(4)
 
     # 核心输出：去趋势无漂移净异常与标准分 Z-EVI
     sub["evi_anom"] = (sub["evi"] - sub["evi_expected"]).round(5)
@@ -592,10 +731,23 @@ def detect_extreme_veg_anomalies(
     event_rows: list[dict] = []
     for ev in event_specs:
         ev_dt = pd.Timestamp(ev["event_date"])
-        pre_win = sub.loc[(sub["date"] >= ev_dt - pd.Timedelta(days=60)) & (sub["date"] <= ev_dt - pd.Timedelta(days=5))]
-        post_win = sub.loc[(sub["date"] >= ev_dt) & (sub["date"] <= ev_dt + pd.Timedelta(days=60))]
+        pre_win = sub.loc[
+            (sub["date"] >= ev_dt - pd.Timedelta(days=60))
+            & (sub["date"] <= ev_dt - pd.Timedelta(days=5))
+            & (sub["is_high_coverage"])
+        ]
+        if pre_win.empty:
+            pre_win = sub.loc[(sub["date"] >= ev_dt - pd.Timedelta(days=60)) & (sub["date"] <= ev_dt - pd.Timedelta(days=5))]
 
-        if post_win.empty or post_win["z_evi"].dropna().empty:
+        if has_period:
+            post_win = sub.loc[(sub["period_end"] > ev_dt) & (sub["date"] <= ev_dt + pd.Timedelta(days=60))]
+        else:
+            post_win = sub.loc[(sub["date"] >= ev_dt) & (sub["date"] <= ev_dt + pd.Timedelta(days=60))]
+
+        post_hi = post_win.loc[post_win["is_high_coverage"]]
+        post_eval = post_hi if not post_hi.empty else post_win
+
+        if post_eval.empty or post_eval["z_evi"].dropna().empty:
             event_rows.append(
                 {
                     "event_name": ev["event_name"],
@@ -604,6 +756,8 @@ def detect_extreme_veg_anomalies(
                     "expected_evi": np.nan,
                     "min_date": None,
                     "min_evi": np.nan,
+                    "min_valid_pixels": np.nan,
+                    "min_coverage_pct": np.nan,
                     "min_z_evi": np.nan,
                     "min_z_evi_undetr": np.nan,
                     "drop_abs": np.nan,
@@ -616,22 +770,28 @@ def detect_extreme_veg_anomalies(
             )
             continue
 
-        # 按去趋势标准分 z_evi 定位最大真实偏离（排除自然秋季衰退混杂）
-        min_row = post_win.loc[post_win["z_evi"].idxmin()]
+        # 按去趋势标准分 z_evi 在高覆盖合成中定位最大真实偏离
+        min_row = post_eval.loc[post_eval["z_evi"].idxmin()]
         min_dt = pd.Timestamp(min_row["date"])
         min_evi = float(min_row["evi"])
         exp_evi = float(min_row["evi_expected"]) if not pd.isna(min_row["evi_expected"]) else float(min_row["clim_evi_mean"])
         pre_evi_mean = float(pre_win["evi"].mean()) if not pre_win.empty else exp_evi
         min_z = float(min_row["z_evi"])
         min_z_undetr = float(min_row["z_evi_undetr"]) if not pd.isna(min_row["z_evi_undetr"]) else np.nan
+        min_vpx = int(min_row["valid_pixels"]) if "valid_pixels" in min_row and not pd.isna(min_row["valid_pixels"]) else np.nan
+        min_cov_pct = round(float(min_vpx / max_px * 100.0), 1) if (not np.isnan(max_px) and max_px > 0 and not pd.isna(min_vpx)) else np.nan
         drop_abs = min_evi - exp_evi
         drop_pct = (drop_abs / exp_evi) * 100.0 if exp_evi > 0 else np.nan
 
-        # 恢复判定：自最低点起回归至去趋势 z_evi >= -0.5 且距期望基线亏损缩窄至 5% 以内
-        after_min = sub.loc[(sub["date"] > min_dt) & (sub["date"] <= ev_dt + pd.Timedelta(days=240))]
+        # 恢复判定：仅在高覆盖合成中自最低点起回归至 z_evi >= -0.5 且距期望基线亏损缩窄至 5% 以内
+        after_min = sub.loc[
+            (sub["date"] > min_dt)
+            & (sub["date"] <= ev_dt + pd.Timedelta(days=240))
+            & (sub["is_high_coverage"])
+        ]
         rec_cands = after_min.loc[(after_min["z_evi"] >= -0.5) & (after_min["evi"] >= after_min["evi_expected"] * 0.95)]
 
-        if min_z >= -0.5 and (np.isnan(drop_pct) or drop_pct > -4.0):
+        if min_z >= -0.5 and (np.isnan(drop_pct) or drop_pct > -4.5):
             rec_date_str = min_dt.strftime("%Y-%m-%d")
             rec_days = 0
             note = "去趋势后区域尺度偏离仍微弱 (|Z|<0.5)，属局部点状损伤或被半月中值平滑"
@@ -653,6 +813,8 @@ def detect_extreme_veg_anomalies(
                 "expected_evi": round(exp_evi, 4),
                 "min_date": min_dt.strftime("%Y-%m-%d"),
                 "min_evi": round(min_evi, 4),
+                "min_valid_pixels": min_vpx,
+                "min_coverage_pct": min_cov_pct,
                 "min_z_evi": round(min_z, 3),
                 "min_z_evi_undetr": round(min_z_undetr, 3) if not np.isnan(min_z_undetr) else np.nan,
                 "drop_abs": round(drop_abs, 4),

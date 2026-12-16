@@ -1,7 +1,7 @@
-# Google Earth Engine 香港 26 年（2000–2025）跨代融合植被物候与气候归因研究工程（v4.0）
+# Google Earth Engine 香港 26 年（2000–2025）跨代融合植被物候与气候归因研究工程（v4.0 基线 + v5.2 评审修订）
 
-面向香港（Hong Kong）长时间序列遥感物候与气候归因研究的本地 Google Earth Engine（GEE）Python 工程。系统融合 **Landsat 5 TM / 7 ETM+（≤2021）/ 8 OLI / 9 OLI-2** 与 **Sentinel-2A/B/C（2019–2025, B8A）**，在 `v4.0` 中全面落地顶级专家同行评审升级方案：
-- **Collection 2 原生分位数 RMA 级联线性校准**：废除针对 C1/LaSRC 的外部通带系数，采用重叠期五分位数配对构建 `L7->OLI`、`L5->L7->OLI` 与 `S2(B8A)->OLI` 一阶 RMA 回归，精确消除均值偏移并严格对齐振幅尺度（SD 比 = `1.0000`）；
+面向香港（Hong Kong）长时间序列遥感物候与气候归因研究的本地 Google Earth Engine（GEE）Python 工程。系统融合 **Landsat 5 TM / 7 ETM+（≤2021）/ 8 OLI / 9 OLI-2** 与 **Sentinel-2A/B/C（2019–2025, B8A）**，在 `v4.0` 核心流水线与 `v5.2` 同行评审统计/制图/手稿修订套件中全面落地：
+- **Collection 2 原生分位数 RMA 级联线性校准与 LOYO-CV / 60 m 像元级验证**：废除针对 C1/LaSRC 的外部通带系数，采用重叠期五分位数配对构建 `L7->OLI`、`L5->L7->OLI` 与 `S2(B8A)->OLI` 一阶 RMA 回归，并通过按年留一交叉验证（LOYO-CV，样本外 SD 比 `1.0011–1.0026`）与 60 m 像元级敏感性验证泛化精度；
 - **三轨消融对照与严格完整年门限**：并行运行主轨（`Fused_L5789_S2`）、纯 Landsat 轨（`Pure_Landsat`）与等密度融合消融轨（`EqualDensity_Fused`），并收紧门限（`qc_retention>=75%` 且 `order2>=50%`）自动剔除仅 67.95% 保留率的 2012 崩坏年；
 - **陡坡地形阴影 SCS+C 灵敏度试验与导数法解耦**：定量验证陡坡纯林地南北坡差异中太阳几何阴影的贡献，并增设与振幅解耦的解析一阶导数拐点指标（`SOS_deriv_doy`, `EOS_deriv_doy`）；
 - **香港天文台（HKO）官方百年数据校验与去冗余归因**：自动拉取 HKO 官测月数据交叉检验 ERA5-Land，并将 BH-FDR 检验池重构为空间互斥的林地与草地；
