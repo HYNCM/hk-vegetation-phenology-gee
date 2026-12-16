@@ -1,0 +1,12 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gee-ts"
+version = "0.1.0"
+description = "面向遥感时序分析的 Google Earth Engine 本地 Python 开发脚手架"
+requires-python = ">=3.10"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,5 @@
+﻿correction,zone_code,zone_label,n_pixels_60m,winter_EVI_median,summer_EVI_median,SOS_doy_median,EOS_doy_median,SOS_deriv_doy_median,EOS_deriv_doy_median,c_blue_red_nir
+未校正 (Raw OLI),steep_south,陡坡阳坡林地 (南坡 >=10°),35402,0.47483,0.54877,119.88,374.56,153.12,352.03,0.2575/0.2129/0.2542
+未校正 (Raw OLI),steep_north,陡坡阴坡林地 (北坡 >=10°),38589,0.33603,0.55288,77.63,327.36,118.06,287.17,0.2575/0.2129/0.2542
+经验分波段 SCS+C 校正,steep_south,陡坡阳坡林地 (南坡 >=10°),35406,0.40676,0.54774,102.59,354.68,133.34,313.62,0.2575/0.2129/0.2542
+经验分波段 SCS+C 校正,steep_north,陡坡阴坡林地 (北坡 >=10°),38583,0.41511,0.55691,97.04,342.15,133.08,304.04,0.2575/0.2129/0.2542

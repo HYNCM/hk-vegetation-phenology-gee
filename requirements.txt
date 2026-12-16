@@ -1,0 +1,11 @@
+earthengine-api
+geemap
+python-dotenv
+pandas
+numpy
+scipy
+matplotlib
+geopandas
+shapely
+jupyterlab
+ipykernel

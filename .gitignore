@@ -1,0 +1,23 @@
+# Python 虚拟环境与缓存
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# 环境变量与本地敏感配置
+.env
+
+# Jupyter Notebook 临时检查点
+.ipynb_checkpoints/
+
+# 大体积像元立方体与临时缓存（超过 GitHub 100MB 限制）
+*.npz
+data/_tmp_*/
+data/*_cache*
+
+# macOS 系统文件
+.DS_Store
