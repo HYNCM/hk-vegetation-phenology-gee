@@ -1,0 +1,26 @@
+[
+  {
+    "group": "forest",
+    "metric": "SOS_doy",
+    "windows": ["spring"],
+    "fdr_pool": "independent_veg",
+    "drivers": ["temp_c", "precip_mm", "vpd_kpa"],
+    "control_map": {"temp_c": "precip_mm", "precip_mm": "temp_c", "vpd_kpa": "temp_c"}
+  },
+  {
+    "group": "forest",
+    "metric": "Index_max",
+    "windows": ["summer"],
+    "fdr_pool": "independent_veg",
+    "drivers": ["temp_c", "precip_mm", "vpd_kpa"],
+    "control_map": {"temp_c": "precip_mm", "precip_mm": "temp_c", "vpd_kpa": "temp_c"}
+  },
+  {
+    "group": "grass",
+    "metric": "SOS_doy",
+    "windows": ["spring"],
+    "fdr_pool": "independent_veg",
+    "drivers": ["temp_c", "precip_mm", "vpd_kpa"],
+    "control_map": {"temp_c": "precip_mm", "precip_mm": "temp_c", "vpd_kpa": "temp_c"}
+  }
+]
