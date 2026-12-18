@@ -1,0 +1,23 @@
+[
+  {
+    "pair_group": "L7_vs_OLI",
+    "param_key": "l7",
+    "pair_name": "Landsat 7 ETM+ -> OLI",
+    "overlap_period": "2013-2021",
+    "bridge_via": null
+  },
+  {
+    "pair_group": "L5_vs_L7",
+    "param_key": "l5",
+    "pair_name": "Landsat 5 TM -> OLI (via L7)",
+    "overlap_period": "2000-2011",
+    "bridge_via": "l7"
+  },
+  {
+    "pair_group": "S2_B8A_vs_OLI",
+    "param_key": "s2",
+    "pair_name": "Sentinel-2 MSI (B8A) -> OLI",
+    "overlap_period": "2019-2025",
+    "bridge_via": null
+  }
+]

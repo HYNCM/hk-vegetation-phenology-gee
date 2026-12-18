@@ -1,0 +1,19 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {"name": "generic_sample_roi"},
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[
+          [10.00, 45.00],
+          [10.05, 45.00],
+          [10.05, 45.05],
+          [10.00, 45.05],
+          [10.00, 45.00]
+        ]]
+      }
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "veg_classes": [10, 20, 30, 95],
+  "water_exempt_classes": [95],
+  "max_jrc_occurrence": 20.0,
+  "early_ndvi_min": 0.35,
+  "early_ndvi_exempt_min": 0.25,
+  "early_months": [5, 10],
+  "dw_start_year": 2016,
+  "dw_veg_labels": [1, 2, 3, 5],
+  "dw_disturb_labels": [6, 7],
+  "min_dw_obs": 5,
+  "min_dw_veg_ratio": 0.85,
+  "elev_breaks": [150.0, 350.0],
+  "min_slope_deg": 5.0
+}

@@ -14,9 +14,14 @@ Standard [Agent Skills (`agentskills.io`)](https://agentskills.io) compatible wi
 | [`climate-attribution-analysis`](./climate-attribution-analysis/SKILL.md) | Detrended Pearson & first-order partial correlation (`df=n-3`, `n-4`), independent-pool BH-FDR, sign-anchored PCA, leakage-free LOOCV ridge regression + bootstrap 95% CI, per-slot drift-free Z-score anomalies & post-event recovery | `climate_attribution.py`, `detrended_anomaly_resilience.py` |
 | [`rs-phenology-extractor`](./rs-phenology-extractor/SKILL.md) | Iterative SG upper-envelope, cross-year 6-param Double Logistic + Zhang turning points, vectorized cross-year 2nd/1st-order harmonic regression, 0.1-day sub-daily solver, amplitude-decoupled analytic derivative phenology (`SOS_deriv_doy`, `EOS_deriv_doy`), dual-gate QC | `ensemble_series_phenology.py`, `harmonic_cube_phenology.py` |
 
-### Planned Phase 2 Skills (GEE-Dependent)
-- `gee-tiled-grid-fetcher`: Arbitrary-ROI UTM `GridSpec` derivation, adaptive tiled `computePixels` downloader, 429 retry, and multi-source stable land-cover masking.
-- `landsat-s2-rma-harmonizer`: Collection 2 quantile RMA cascade calibration (`L5 -> L7 -> OLI`, `S2_B8A -> OLI`), LOYO-CV, equal-density ablation, and winter empirical `SCS+C` topographic correction.
+## Phase 2 Skills (GEE-Capable / 含离线自测与 GEE 安全开关)
+
+| Skill | Core Capabilities | Scripts |
+| :--- | :--- | :--- |
+| [`gee-tiled-grid-fetcher`](./gee-tiled-grid-fetcher/SKILL.md) | `.env` & proxy initialization, arbitrary-ROI UTM `GridSpec` derivation & coarsen alignment, concurrent tiled `computePixels` with automatic memory-limit subdivision & 429 retry, 5-fold long-term stable vegetation masking & retention audit | `gee_grid_fetch.py`, `stable_veg_mask.py` |
+| [`landsat-s2-rma-harmonizer`](./landsat-s2-rma-harmonizer/SKILL.md) | Collection 2 quantile RMA cascade calibration (`L5 -> L7 -> OLI`, `S2_B8A -> OLI`), LOYO-CV, pixelwise P05/P95 scale-invariance check, equal-density sampling ablation, winter empirical per-band `SCS+C` topographic correction | `rma_cascade_calibrator.py`, `scsc_topo_correction.py` |
+
+> **GEE Safety Default**: Live Google Earth Engine queries default to dry-run preview; pass `--execute` explicitly after configuring `GEE_PROJECT_ID` (and optional `HTTP_PROXY`/`HTTPS_PROXY`) in `.env`.
 
 ---
 
@@ -26,7 +31,8 @@ Standard [Agent Skills (`agentskills.io`)](https://agentskills.io) compatible wi
 Copy or symlink the desired skill folder(s) into `.agents/skills/` (project scope) or `~/.agents/skills/` (user scope):
 ```bash
 mkdir -p ~/.agents/skills
-cp -r skills/geospatial-trend-stats skills/climate-attribution-analysis skills/rs-phenology-extractor ~/.agents/skills/
+cp -r skills/geospatial-trend-stats skills/climate-attribution-analysis skills/rs-phenology-extractor \
+      skills/gee-tiled-grid-fetcher skills/landsat-s2-rma-harmonizer ~/.agents/skills/
 ```
 
 ### WorkBuddy / Qoder Skill Store
@@ -41,7 +47,7 @@ cp -r skills/geospatial-trend-stats skills/climate-attribution-analysis skills/r
 ## Validation & Packaging / 规范校验与打包
 
 ```bash
-# Validate SKILL.md frontmatter, path references, and execute --self-test on all scripts
+# Validate SKILL.md frontmatter, path references, and execute --self-test on all 10 scripts
 python skills/_tooling/validate_skills.py
 
 # Build dist/*.zip + dist/manifest.json
